@@ -75,12 +75,16 @@ def http_check(host: str, port: int, store: Store) -> dict:
             return "Apache Status" in snippet or "Server MPM" in snippet
         return True
     for p in info["paths"]:
-        if p["path"] in interesting and _verified(p["path"], p["status"], p["snippet"]):
+        if (info.get("challenged") is not True
+                and p["path"] in interesting
+                and _verified(p["path"], p["status"], p["snippet"])):
             sev, title = interesting[p["path"]]
             _finding(store, host, "recon.http", sev,
                      f"{title} ({p['path']} -> {p['status']})",
                      p["snippet"][:200])
-        elif p["status"] == 200 and p["path"] in ("/admin", "/login", "/api"):
+        elif (info.get("challenged") is not True
+              and p["status"] == 200
+              and p["path"] in ("/admin", "/login", "/api")):
             _finding(store, host, "recon.http", "info",
                      f"Interesting endpoint {p['path']} ({p['status']})",
                      p["snippet"][:200])

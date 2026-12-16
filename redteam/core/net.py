@@ -157,6 +157,11 @@ def http_probe(host: str, port: int, timeout: float = 6.0,
         except requests.RequestException:
             continue
         out["schemes"].append(scheme)
+        # WAF/challenge pages return 200 for every path — detect and flag so
+        # downstream checks don't treat their 200s as real content
+        _t = re.search(r"<title[^>]*>(.*?)</title>", r.text or "", re.I | re.S)
+        if _t and "one moment" in _t.group(1).lower():
+            out["challenged"] = True
         root = {
             "url": base,
             "status": r.status_code,

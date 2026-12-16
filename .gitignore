@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Engagement data lives OUTSIDE the repo (~/work/engagements by default).
+# Never commit findings, reports, or credentials.
+*.db
+*.sqlite
+reports/
+engagements/
+
+# VPN configs & credentials (Surfshark .conf/.ovpn contain private keys)
+vpn/*.conf
+vpn/*.ovpn
+vpn/vpn-creds.txt
+
+# Local env
+.env
+*.log

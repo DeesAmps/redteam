@@ -291,6 +291,120 @@ def cmd_cve(args):
                 console.print(f"  [bold]{comp}:[/bold] {vulns[0]['error']}")
 
 
+GEN_SYSTEM = """You are an expert exploit developer for authorized penetration
+testing. Write a standalone Python 3 PoC script for the given vulnerability.
+
+Requirements:
+- Only stdlib + `requests`. No external exploit frameworks.
+- argparse CLI: --target (host or URL), plus any --param/--payload options the
+  vuln needs. Sensible defaults where possible.
+- DEFAULT MODE must be non-destructive verification: detect the vulnerability
+  via response inspection (reflection, error messages, version checks, timing)
+  WITHOUT writing files, mutating state, or brute forcing. An optional --exploit
+  flag may add the actual payload effect but must be explicit.
+- Print a clear verdict line starting with [VULN] or [SAFE]; exit code 0 if
+  vulnerable, 1 otherwise, 2 on error.
+- Include brief comments explaining the check and any CVE references.
+- Keep it under ~120 lines.
+
+Reply with ONLY the Python source code, no markdown fences, no prose."""
+
+
+def _exploits_dir():
+    from pathlib import Path
+    from .core import config
+    db = config.get("db_path")
+    base = Path(db).parent if db else Path.home() / "work" / "engagements"
+    d = base / "exploits"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def cmd_gen(args):
+    """AI-generated exploit: write a PoC for a CVE/vuln, optionally run it."""
+    import ast
+    import re as _re
+    import subprocess
+    from pathlib import Path
+    store = _store(args)
+
+    context = []
+    if args.cve:
+        context.append(f"CVE: {args.cve}")
+        if not args.offline:
+            from .exploit import cve as cvemod
+            console.print(f"[dim]looking up {args.cve} on NVD...[/dim]")
+            for v in cvemod.lookup_nvd(args.cve)[:2]:
+                if "error" not in v:
+                    context.append(f"NVD: {v['id']} ({v['severity']}) "
+                                   f"{v['description']}")
+                else:
+                    console.print(f"[yellow]{v['error']}[/yellow]")
+    if args.vuln:
+        context.append(f"Vulnerability: {args.vuln}")
+    if args.target and args.findings_ctx:
+        findings = store.findings(target=args.target)
+        if findings:
+            context.append("Known findings on target:\n" + "\n".join(
+                f"- [{f['severity']}] {f['title']}" for f in findings[-15:]))
+    if not context:
+        console.print("[red]give --cve and/or --vuln[/red]")
+        return
+
+    target = args.target or "a WordPress site"
+    prompt = ("Target: " + target + "\n\n" + "\n\n".join(context) +
+              "\n\nWrite the PoC exploit script.")
+    console.print("[dim]generating exploit via LLM...[/dim]")
+    script = llm.ask(prompt, system=GEN_SYSTEM)
+
+    m = _re.search(r"```(?:python)?\s*(.*?)```", script, _re.S)
+    if m:
+        script = m.group(1)
+    try:
+        ast.parse(script)
+    except SyntaxError as e:
+        console.print(f"[red]generated script has syntax error: {e}[/red]")
+        console.print(script[:500])
+        return
+
+    slug = (args.cve or _re.sub(r"[^a-z0-9]+", "-", args.vuln.lower())[:40]).strip("-")
+    out = Path(args.output) if args.output else _exploits_dir() / f"{slug}.py"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(script)
+    store.add_finding(args.target or "-", "gen.exploit", "info",
+                      f"Generated PoC: {out.name}",
+                      (args.cve or args.vuln or "")[:200])
+    console.print(f"[green]saved[/green] {out} ({len(script.splitlines())} lines)")
+
+    if not args.run:
+        console.print(f"[dim]run it:[/dim] python3 {out} --target {args.target or '<host>'}")
+        return
+
+    console.print(f"[bold]running[/bold] against {args.target}...")
+    cmd = ["python3", str(out), "--target", args.target]
+    if args.payload:
+        cmd += ["--payload", args.payload]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        console.print("[red]exploit timed out[/red]")
+        return
+    print(r.stdout)
+    if r.stderr.strip():
+        console.print(f"[dim]stderr: {r.stderr.strip()[:300]}[/dim]")
+    if "[VULN]" in r.stdout:
+        store.add_finding(args.target, "gen.exploit", "high",
+                          f"PoC verdict VULN: {args.cve or args.vuln or out.name}",
+                          r.stdout.strip()[:500])
+        console.print("[bold red][VULN][/bold red] recorded as high finding")
+    elif "[SAFE]" in r.stdout:
+        store.add_finding(args.target, "gen.exploit", "info",
+                          f"PoC verdict SAFE: {args.cve or args.vuln or out.name}",
+                          r.stdout.strip()[:300])
+        console.print("[green][SAFE][/green] recorded")
+
+
 def cmd_ip(args):
     """Show current egress IP (verify VPN before scanning)."""
     import requests
@@ -404,6 +518,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--online", action="store_true", help="query NVD (rate-limited)")
     s.add_argument("--top", type=int, default=5, help="max components for NVD lookup")
     s.set_defaults(func=cmd_cve)
+
+    s = sub.add_parser("gen", help="AI-generate a PoC exploit for a CVE/vuln")
+    s.add_argument("--cve", help="CVE ID (NVD lookup unless --offline)")
+    s.add_argument("--vuln", help="vulnerability description")
+    s.add_argument("--target", help="target host/URL for context + running")
+    s.add_argument("--payload", help="payload passed to the PoC's --payload")
+    s.add_argument("--offline", action="store_true", help="skip NVD lookup")
+    s.add_argument("--findings-ctx", action="store_true",
+                   help="include stored findings for --target as context")
+    s.add_argument("--run", action="store_true", help="run the PoC after generating")
+    s.add_argument("--timeout", type=float, default=60)
+    s.add_argument("--output", help="output path (default: engagements/exploits/)")
+    s.set_defaults(func=cmd_gen)
 
     s = sub.add_parser("ip", help="show current egress IP (check VPN)")
     s.set_defaults(func=cmd_ip)

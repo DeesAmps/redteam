@@ -7,17 +7,31 @@ dist/
 .venv/
 
 # Engagement data lives OUTSIDE the repo (~/work/engagements by default).
-# Never commit findings, reports, or credentials.
+# Never commit findings, reports, captures, or credentials.
 *.db
 *.sqlite
+*.pcap
+*.pcapng
+*.har
 reports/
 engagements/
+screenshots/
+
+# Credentials / secrets
+.env
+*.pem
+*.key
+*.p12
+credentials*
+*creds*
+secrets*
 
 # VPN configs & credentials (Surfshark .conf/.ovpn contain private keys)
 vpn/*.conf
 vpn/*.ovpn
 vpn/vpn-creds.txt
 
-# Local env
-.env
+# Local scratch
 *.log
+*.tmp
+.DS_Store

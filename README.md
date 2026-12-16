@@ -5,7 +5,8 @@ Lightweight exploitation/recon framework with an LLM in the loop, built for
 required. The AI brain defaults to the local `pi` CLI (zero config on this
 machine) and can use any OpenAI-compatible endpoint instead.
 
-> Only run this against targets you have explicit written authorization to test.
+> **Educational and authorized testing only.** Only run this against targets
+> you have explicit written authorization to test. See [LICENSE](LICENSE).
 
 ## Quick start
 

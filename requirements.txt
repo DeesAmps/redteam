@@ -1,0 +1,4 @@
+requests
+rich
+# Optional: only needed for the SSH login check in redteam/exploit.
+# paramiko

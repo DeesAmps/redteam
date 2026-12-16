@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+# Engagement output: findings, reports and captured data stay out of the repo.
+*.db
+report*.md
+report*.json
+*.bin
+config.json

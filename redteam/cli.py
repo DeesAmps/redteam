@@ -162,7 +162,7 @@ def cmd_wp(args):
         table.add_column("Source", style="dim")
         for u in users:
             table.add_row(str(u["id"]), u["slug"], u["name"], u["source"])
-            store.add_finding(host, "wp.enum", "low",
+            store.add_finding(args.target, "wp.enum", "low",
                               f"WP user enumerated: {u['slug'] or u['name']} (id {u['id']})",
                               f"via {u['source']}")
         console.print(table)
@@ -174,7 +174,7 @@ def cmd_wp(args):
         console.print("[bold]Component versions:[/bold]")
         for comp, info in sorted(versions.items()):
             console.print(f"  {comp}: {info['version']}")
-            store.add_finding(host, "wp.enum", "info",
+            store.add_finding(args.target, "wp.enum", "info",
                               f"Version disclosed: {comp} {info['version']}")
         from .exploit import cve as cvemod
         hints = cvemod.match_local(versions)
@@ -183,7 +183,7 @@ def cmd_wp(args):
             for h in hints:
                 console.print(f"  [yellow]{h['cve']}[/yellow] ({h['severity']}) "
                               f"{h['component']} {h['version']}: {h['note']}")
-                store.add_finding(host, "wp.cve", h["severity"],
+                store.add_finding(args.target, "wp.cve", h["severity"],
                                   f"CVE hint: {h['cve']} matches {h['component']} {h['version']}",
                                   h["note"])
 
@@ -199,13 +199,13 @@ def cmd_wp(args):
             hits = wpmod.brute_xmlrpc(base, slugs, pwds, delay=args.delay)
             for h in hits:
                 console.print(f"  [green reverse]HIT {h['user']}:{h['password']} ({h['method']})[/]")
-                store.add_finding(host, "wp.brute", "critical",
+                store.add_finding(args.target, "wp.brute", "critical",
                                   f"WP login: {h['user']}:{h['password']} via {h['method']}")
         if args.method in ("login", "both"):
             hits = wpmod.brute_login(base, slugs, pwds, delay=args.delay)
             for h in hits:
                 console.print(f"  [green reverse]HIT {h['user']}:{h['password']} ({h['method']})[/]")
-                store.add_finding(host, "wp.brute", "critical",
+                store.add_finding(args.target, "wp.brute", "critical",
                                   f"WP login: {h['user']}:{h['password']} via {h['method']}")
         if not hits:
             console.print("[dim]no hits[/dim]")
@@ -226,7 +226,7 @@ def cmd_brute(args):
                      delay=args.delay)
     for h in hits:
         console.print(f"  [green reverse]HIT {h['user']}:{h['password']}[/]")
-        store.add_finding(host, f"brute.{args.service}", "critical",
+        store.add_finding(args.target, f"brute.{args.service}", "critical",
                           f"{args.service} login: {h['user']}:{h['password']}")
     if not hits:
         console.print("[dim]no hits[/dim]")
@@ -243,7 +243,7 @@ def cmd_dirb(args):
     console.print(f"[bold]dirb[/bold] {base} "
                   f"({'custom' if words else 'default'} wordlist, "
                   f"threads={args.threads}, delay={args.delay})")
-    hits = dirbmod.dirb(host, store, base=base, wordlist=words,
+    hits = dirbmod.dirb(args.target, store, base=base, wordlist=words,
                         threads=args.threads, timeout=args.timeout,
                         delay=args.delay, port=args.port)
     for h in sorted(hits, key=lambda h: h["status"]):
@@ -272,7 +272,7 @@ def cmd_cve(args):
         for h in hints:
             console.print(f"  [yellow]{h['cve']}[/yellow] ({h['severity']}) "
                           f"{h['component']} {h['version']}: {h['note']}")
-            store.add_finding(host, "cve", h["severity"],
+            store.add_finding(args.target, "cve", h["severity"],
                               f"CVE hint: {h['cve']} ~ {h['component']} {h['version']}",
                               h["note"])
     if args.online:
@@ -284,7 +284,7 @@ def cmd_cve(args):
                 console.print(f"  [bold]{comp}:[/bold] {len(vulns)} CVEs on NVD")
                 for v in vulns[:5]:
                     console.print(f"    {v['id']} ({v['severity']}) {v['description'][:100]}")
-                    store.add_finding(host, "cve.nvd", "info",
+                    store.add_finding(args.target, "cve.nvd", "info",
                                       f"NVD: {v['id']} for {comp}",
                                       v["description"][:200])
             elif vulns:

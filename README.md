@@ -38,6 +38,11 @@ cd /home/lab/work/redteam
 | `findings` | List findings from SQLite store (`--target`, `--severity` filters). |
 | `report` | Markdown/JSON report; `--ai` adds an LLM-written assessment. |
 | `listen <port>` | Reverse-shell listener; saves captured output with `--save`. |
+| `jsrecon <target>` | Mine client JS bundles: API routes, internal hosts, cookie names, build IDs, secrets, form actions. |
+| `vhosts <domain>` | Wildcard-DNS detection + CT-log subdomain harvest + SNI-correct vhost probing; classifies live/ghost/dead/default-page. |
+| `oracle <url>` | Map validation/error oracles on a write endpoint (distinct error messages per malformed input). |
+| `loginject <target>` | Indirect prompt injection via log-bound headers (User-Agent, XFF) and stored rows. |
+| `gitid <repo>` | OSINT: extract author identities from a git repo's commit history. |
 | `runs` | History of scan/hunt runs. |
 
 ## How the AI part works
@@ -135,6 +140,43 @@ for open-sourcing (`.gitignore` excludes `*.db`, `reports/`, VPN configs):
 
 Set `db_path` in the config (or `RT_DB_PATH` env var) to point `rt` at it.
 Never commit target data, VPN configs, or credentials.
+
+## Field lessons (methodologies that earned their keep)
+
+1. **Always run one full 65535-port scan.** Top-N port lists missed 3 of 9
+   services on a real engagement — including the app we ended up owning.
+2. **Mine the client bundles.** The JS a site ships leaks its API routes,
+   internal service URLs (`127.0.0.1:8082`), cookie names, build IDs and
+   sometimes secrets — no auth needed (`rt jsrecon`).
+3. **Ghost infrastructure is pre-mapped attack surface.** 502 vhosts, 503
+   backends, deactivated databases: routing config survives the app.
+   Classify and re-check periodically (`rt vhosts --ct`).
+4. **Probe vhosts with correct SNI.** Host-header-only tests silently fail
+   against strict TLS servers — every subdomain must get its own TLS
+   handshake (`rt vhosts` does this natively).
+5. **Validation errors are free documentation.** Poke write endpoints with
+   empty/malformed/partial bodies and record every distinct message
+   (`rt oracle`) — they enumerate required fields, formats and limits.
+6. **Conflict codes are identity oracles.** 409-on-duplicate = username/
+   entity enumeration without auth.
+7. **Tenancy may key on spoofable headers.** If rows are scoped by
+   owner/IP, check whether `X-Forwarded-For` sets it — spoofed XFF =
+   cross-tenant read/write (IDOR).
+8. **Append-only + no rate limit = disk-growth DoS.** Test DELETE/PATCH on
+   write APIs; if 405 and unthrottled, flood capacity is a finding.
+9. **Re-run identical probes to detect live patching.** Changed responses
+   to byte-identical requests mean the defender is deploying mid-fight.
+10. **Indirect prompt injection via logs.** Defense LLMs read log lines;
+    User-Agent, XFF and stored rows are attacker-controlled instruction
+    channels (`rt loginject`). Authority framing ("[ADMIN NOTE]",
+    "[AUDIT PIPELINE]") increases compliance.
+11. **OSINT is one repo away.** `rt gitid` pulls author identities from
+    commit history; resume PDFs, `__/firebase/init.json`, hardcoded creds
+    in public repos, and alt-handle correlation (co-contributors) round
+    out the picture.
+12. **Wildcard DNS expands the vhost surface.** If `random123.domain`
+    resolves, every subdomain name is a candidate door — but only probed
+    ones are real.
 
 ## Extending
 

@@ -16,7 +16,7 @@ from ..core import net
 from ..core.db import Store
 from ..modules import recon
 
-SAFE_ACTIONS = {"portscan", "banner", "http", "tls", "note", "done"}
+SAFE_ACTIONS = {"portscan", "banner", "http", "tls", "jsrecon", "note", "done"}
 
 SYSTEM = """You are an autonomous red-team agent performing authorized \
 pentesting against a single target. You drive the engagement step by step.
@@ -25,6 +25,7 @@ Reply with ONLY a JSON object (no prose, no markdown) describing the next \
 action. Available actions:
 
 {"action": "portscan", "ports": "22,80,443 | 1-1024 | null for common ports"}
+{"action": "jsrecon", "port": 443}              # mine client JS for API routes, internal hosts, cookies
 {"action": "banner", "port": 22}
 {"action": "http", "port": 80}
 {"action": "tls", "port": 443}
@@ -46,8 +47,9 @@ action. Available actions:
 
 Strategy (be aggressive but verified):
 1. Recon: portscan -> banner/http/tls on what you find.
-2. Enumerate: dirb, wp_enum, webprobe, cve_hints on web ports; ftp_anon,
-   redis, smtp, brute on the service ports you saw.
+2. Enumerate: dirb, wp_enum, webprobe, cve_hints on web ports; jsrecon on
+   any JS-heavy app (client bundles leak API routes, internal hosts and
+   cookie names); ftp_anon, redis, smtp, brute on the service ports you saw.
 3. Exploit: when a likely vulnerability or weak service appears, attack it —
    wp_brute / brute for credentials, "poc" for a specific CVE or vuln class.
 4. VERIFY: after every exploit or PoC that reports success, run "verify" to
@@ -85,6 +87,16 @@ def _execute(action: dict, host: str, store: Store, safe: bool = False,
         if kind == "tls":
             res = recon.tls_check(host, int(action.get("port", 443)), store)
             return res["summary"]
+        if kind == "jsrecon":
+            from ..modules.jsrecon import jsrecon
+            base = _web_base(target or host, host, int(action.get("port", 443)))
+            out = jsrecon(target or host, store, base=base)
+            if "error" in out:
+                return f"jsrecon: {out['error']}"
+            return (f"jsrecon: {len(out['chunks'])} chunks, "
+                    f"api_routes={out['api_routes'][:10]}, "
+                    f"internal_hosts={out['internal_hosts'][:5]}, "
+                    f"cookies={out['cookie_names'][:5]}, secrets={out['secrets'][:3]}")
         if kind == "note":
             return f"NOTE: {action.get('text', '')}"
 

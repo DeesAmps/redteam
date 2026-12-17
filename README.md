@@ -15,7 +15,10 @@ cd /home/lab/work/redteam
 
 ./rt scan 10.10.10.5                 # recon: ports + banners + HTTP/TLS fingerprinting
 ./rt scan 10.10.10.0/24 --ports 1-1024
-./rt hunt 10.10.10.5 --budget 15     # AI autonomously drives the assessment
+./rt hunt 10.10.10.5 --budget 20     # aggressive AI assessment (exploit -> verify -> note)
+./rt hunt 10.10.10.5 --safe          # recon-only AI loop
+./rt web 10.10.10.5 --checks sqli,traversal,cmdi,xss
+./rt probe 10.10.10.5                # anonymous FTP, unauth Redis, SMTP relay/VRFY
 ./rt ask "what should I try next on a host with ssh+http open?" --target 10.10.10.5
 ./rt findings --severity high
 ./rt report --ai -o report.md        # markdown report with LLM-written assessment
@@ -28,7 +31,9 @@ cd /home/lab/work/redteam
 | Command | Description |
 |---|---|
 | `scan <target>` | Port scan + banner grabbing + HTTP/TLS fingerprinting. Target = host, CIDR (≤/20), or comma list. |
-| `hunt <target>` | Autonomous AI loop: the LLM chooses actions (portscan/banner/http/tls) from a whitelist, sees results, and iterates until `done` or `--budget` steps. |
+| `hunt <target>` | Autonomous AI loop (aggressive by default, `--safe` for recon-only). The LLM chooses actions from a whitelist, chains **exploit → verify → note**, and iterates until `done` or `--budget` steps. |
+| `web <target>` | Generic web vuln checks: error-based SQLi, path traversal/LFI, command injection, reflected XSS (all non-destructive). |
+| `probe <target>` | Service probes: anonymous FTP, unauthenticated Redis, SMTP VRFY + open-relay test. |
 | `ask "..."` | One-shot LLM question; `--target` injects stored findings as context. |
 | `findings` | List findings from SQLite store (`--target`, `--severity` filters). |
 | `report` | Markdown/JSON report; `--ai` adds an LLM-written assessment. |
@@ -43,10 +48,20 @@ cd /home/lab/work/redteam
   - **openai-compatible**: set `RT_LLM_BACKEND=openai`,
     `RT_OPENAI_BASE_URL`, `RT_OPENAI_API_KEY`, optionally `RT_LLM_MODEL`.
 - `redteam/ai/agent.py` — the hunt loop. The model must reply with a single
-  JSON action from a fixed whitelist (`portscan`, `banner`, `http`, `tls`,
-  `note`, `done`). Everything it can do is registered code — it can't run
-  arbitrary shell commands. Each step's action + result is stored in the
+  JSON action from a fixed whitelist. In full (default) mode the whitelist is:
+  `portscan`, `banner`, `http`, `tls`, `dirb`, `webprobe`, `wp_enum`,
+  `cve_hints`, `wp_brute`, `brute`, `ftp_anon`, `redis`, `smtp`, `poc`,
+  `verify`, `note`, `done`. Everything it can do is registered code — it can't
+  run arbitrary shell commands. Each step's action + result is stored in the
   `observations` table for auditability.
+- **Exploit → verify → note chain**: the agent is instructed to attack every
+  likely vulnerability (`wp_brute`, `brute`, or a `poc` action where the LLM
+  generates a non-destructive PoC via `redteam/ai/poc.py`), then re-run it with
+  `verify` to confirm the verdict, then record a `note` summarizing impact.
+  Unverified claims are never reported.
+- `redteam/ai/poc.py` — AI PoC generation + non-destructive verification runs,
+  shared by `rt gen` and the hunt agent's `poc`/`verify` actions. Scripts are
+  saved to `~/work/engagements/exploits/`.
 
 ## Layout
 
@@ -59,7 +74,10 @@ redteam/
   modules/recon.py  # recon modules that record findings
   exploit/__init__.py  # reverse shell listener, SSH brute force (paramiko)
   ai/llm.py         # LLM backends + JSON extraction
-  ai/agent.py       # autonomous hunt loop
+  ai/agent.py       # autonomous hunt loop (exploit -> verify -> note chain)
+  ai/poc.py         # AI PoC generation + verification runs
+  exploit/web.py    # generic web checks: sqli, traversal, cmdi, xss
+  exploit/services.py # brute force + probes: ftp_anon, redis, smtp
   report.py         # markdown/json reports
 ```
 

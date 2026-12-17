@@ -7,7 +7,7 @@ from rich.console import Console
 from rich.table import Table
 
 from . import __version__
-from .ai import agent, llm
+from .ai import agent, llm, poc as pocmod
 from .core import net
 from .core.db import Store, SEVERITIES
 from .modules import recon
@@ -61,11 +61,12 @@ def cmd_scan(args):
 
 def cmd_hunt(args):
     store = _store(args)
-    console.print(f"[bold]AI hunt[/bold] target={args.target} budget={args.budget}")
+    mode = "safe" if args.safe else "full (aggressive)"
+    console.print(f"[bold]AI hunt[/bold] target={args.target} budget={args.budget} mode={mode}")
     backend = llm.get_backend()
     console.print(f"[dim]LLM backend: {backend.name}[/dim]")
     summary = agent.hunt(args.target, store, budget=args.budget,
-                         verbose=True, aggressive=args.aggressive)
+                         verbose=True, safe=args.safe)
     console.print(f"\n[bold green]Summary:[/bold green] {summary}")
     console.print(f"[dim]Findings: {len(store.findings(target=args.target))}[/dim]")
 
@@ -291,40 +292,8 @@ def cmd_cve(args):
                 console.print(f"  [bold]{comp}:[/bold] {vulns[0]['error']}")
 
 
-GEN_SYSTEM = """You are an expert exploit developer for authorized penetration
-testing. Write a standalone Python 3 PoC script for the given vulnerability.
-
-Requirements:
-- Only stdlib + `requests`. No external exploit frameworks.
-- argparse CLI: --target (host or URL), plus any --param/--payload options the
-  vuln needs. Sensible defaults where possible.
-- DEFAULT MODE must be non-destructive verification: detect the vulnerability
-  via response inspection (reflection, error messages, version checks, timing)
-  WITHOUT writing files, mutating state, or brute forcing. An optional --exploit
-  flag may add the actual payload effect but must be explicit.
-- Print a clear verdict line starting with [VULN] or [SAFE]; exit code 0 if
-  vulnerable, 1 otherwise, 2 on error.
-- Include brief comments explaining the check and any CVE references.
-- Keep it under ~120 lines.
-
-Reply with ONLY the Python source code, no markdown fences, no prose."""
-
-
-def _exploits_dir():
-    from pathlib import Path
-    from .core import config
-    db = config.get("db_path")
-    base = Path(db).parent if db else Path.home() / "work" / "engagements"
-    d = base / "exploits"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
 def cmd_gen(args):
     """AI-generated exploit: write a PoC for a CVE/vuln, optionally run it."""
-    import ast
-    import re as _re
-    import subprocess
     from pathlib import Path
     store = _store(args)
 
@@ -352,57 +321,99 @@ def cmd_gen(args):
         return
 
     target = args.target or "a WordPress site"
-    prompt = ("Target: " + target + "\n\n" + "\n\n".join(context) +
-              "\n\nWrite the PoC exploit script.")
     console.print("[dim]generating exploit via LLM...[/dim]")
-    script = llm.ask(prompt, system=GEN_SYSTEM)
-
-    m = _re.search(r"```(?:python)?\s*(.*?)```", script, _re.S)
-    if m:
-        script = m.group(1)
     try:
-        ast.parse(script)
+        out = pocmod.generate(cve=args.cve, vuln=args.vuln, target=target,
+                              findings=None if not (args.target and args.findings_ctx)
+                              else store.findings(target=args.target))
     except SyntaxError as e:
         console.print(f"[red]generated script has syntax error: {e}[/red]")
-        console.print(script[:500])
         return
-
-    slug = (args.cve or _re.sub(r"[^a-z0-9]+", "-", args.vuln.lower())[:40]).strip("-")
-    out = Path(args.output) if args.output else _exploits_dir() / f"{slug}.py"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(script)
+    if args.output:
+        import shutil
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        src = pocmod.exploits_dir() / f"{pocmod.slug_for(args.cve, args.vuln)}.py"
+        if src != out and src.exists():
+            shutil.move(str(src), str(out))
     store.add_finding(args.target or "-", "gen.exploit", "info",
                       f"Generated PoC: {out.name}",
                       (args.cve or args.vuln or "")[:200])
-    console.print(f"[green]saved[/green] {out} ({len(script.splitlines())} lines)")
+    console.print(f"[green]saved[/green] {out} ({len(out.read_text().splitlines())} lines)")
 
     if not args.run:
         console.print(f"[dim]run it:[/dim] python3 {out} --target {args.target or '<host>'}")
         return
 
     console.print(f"[bold]running[/bold] against {args.target}...")
-    cmd = ["python3", str(out), "--target", args.target]
-    if args.payload:
-        cmd += ["--payload", args.payload]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True,
-                           timeout=args.timeout)
-    except subprocess.TimeoutExpired:
-        console.print("[red]exploit timed out[/red]")
-        return
-    print(r.stdout)
-    if r.stderr.strip():
-        console.print(f"[dim]stderr: {r.stderr.strip()[:300]}[/dim]")
-    if "[VULN]" in r.stdout:
+    res = pocmod.run(out, args.target, payload=args.payload,
+                     timeout=args.timeout)
+    print(res["stdout"])
+    if res["stderr"].strip():
+        console.print(f"[dim]stderr: {res['stderr'].strip()[:300]}[/dim]")
+    if res["verdict"] == "VULN":
         store.add_finding(args.target, "gen.exploit", "high",
                           f"PoC verdict VULN: {args.cve or args.vuln or out.name}",
-                          r.stdout.strip()[:500])
+                          res["stdout"].strip()[:500])
         console.print("[bold red][VULN][/bold red] recorded as high finding")
-    elif "[SAFE]" in r.stdout:
+    elif res["verdict"] == "SAFE":
         store.add_finding(args.target, "gen.exploit", "info",
                           f"PoC verdict SAFE: {args.cve or args.vuln or out.name}",
-                          r.stdout.strip()[:300])
+                          res["stdout"].strip()[:300])
         console.print("[green][SAFE][/green] recorded")
+    else:
+        console.print("[red]exploit errored or timed out[/red]")
+
+
+def cmd_web(args):
+    """Generic web vulnerability checks: sqli, traversal, cmdi, xss."""
+    from .exploit import web as webmod
+    store = _store(args)
+    net.resolve(args.target)
+    scheme = "http" if args.port == 80 else "https"
+    base = f"{scheme}://{args.target}" + ("" if args.port in (80, 443) else f":{args.port}")
+    checks = [c.strip() for c in args.checks.split(",") if c.strip()]
+    paths = [p.strip() for p in args.paths.split(",") if p.strip()]
+    console.print(f"[bold]web checks[/bold] {base} checks={checks} paths={paths}")
+    out = webmod.run_checks(base, checks=checks, paths=paths, store=store,
+                            target=args.target, timeout=args.timeout)
+    console.print(out)
+
+
+def cmd_probe(args):
+    """Service probes: ftp_anon, redis, smtp."""
+    from .exploit import services as svc
+    store = _store(args)
+    host = net.resolve(args.target)
+    checks = [c.strip() for c in args.checks.split(",") if c.strip()]
+    ports = {"ftp_anon": 21, "redis": 6379, "smtp": 25}
+    for c in checks:
+        port = args.port or ports.get(c)
+        if c == "ftp_anon":
+            res = svc.ftp_anonymous(host, port)
+            if res.get("anon"):
+                store.add_finding(args.target, "exploit.ftp_anon", "medium",
+                                  "Anonymous FTP login allowed",
+                                  f"listing: {res['files'][:5]}")
+        elif c == "redis":
+            res = svc.redis_unauth(host, port)
+            if res.get("unauth"):
+                store.add_finding(args.target, "exploit.redis", "high",
+                                  "Unauthenticated Redis access",
+                                  str(dict(list(res["info"].items())[:5])))
+        elif c == "smtp":
+            res = svc.smtp_probe(host, port)
+            if res.get("relay"):
+                store.add_finding(args.target, "exploit.smtp", "medium",
+                                  "SMTP open relay", str(res.get("vrfy")))
+            if res.get("vrfy"):
+                store.add_finding(args.target, "exploit.smtp", "low",
+                                  "SMTP VRFY enumeration enabled",
+                                  f"users: {list(res['vrfy'])}")
+        else:
+            console.print(f"[yellow]unknown check {c!r}[/yellow]")
+            continue
+        console.print(f"[bold]{c}[/bold] port {port}: {res}")
 
 
 def cmd_ip(args):
@@ -455,9 +466,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("hunt", help="autonomous AI-driven assessment loop")
     s.add_argument("target")
-    s.add_argument("--budget", type=int, default=12, help="max AI steps")
-    s.add_argument("--aggressive", action="store_true",
-                   help="unlock dirb/wp_enum/wp_brute actions for the AI")
+    s.add_argument("--budget", type=int, default=16, help="max AI steps")
+    s.add_argument("--safe", action="store_true",
+                   help="recon-only mode (no dirb/brute/exploit actions)")
     s.set_defaults(func=cmd_hunt)
 
     s = sub.add_parser("ask", help="one-shot question to the LLM")
@@ -531,6 +542,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=60)
     s.add_argument("--output", help="output path (default: engagements/exploits/)")
     s.set_defaults(func=cmd_gen)
+
+    s = sub.add_parser("web", help="generic web vuln checks: sqli,traversal,cmdi,xss")
+    s.add_argument("target")
+    s.add_argument("--port", type=int, default=443)
+    s.add_argument("--checks", default="sqli,traversal,cmdi,xss",
+                   help="comma-separated check list")
+    s.add_argument("--paths", default="/", help="comma-separated paths to test")
+    s.add_argument("--timeout", type=float, default=8.0)
+    s.set_defaults(func=cmd_web)
+
+    s = sub.add_parser("probe", help="service probes: ftp_anon,redis,smtp")
+    s.add_argument("target")
+    s.add_argument("--checks", default="ftp_anon,redis,smtp",
+                   help="comma-separated probe list")
+    s.add_argument("--port", type=int, help="override default port")
+    s.set_defaults(func=cmd_probe)
 
     s = sub.add_parser("ip", help="show current egress IP (check VPN)")
     s.set_defaults(func=cmd_ip)
